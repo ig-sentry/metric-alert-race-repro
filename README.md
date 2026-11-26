@@ -98,8 +98,9 @@ What the tests pin down:
    send log for the integration and the receiver's log, and classifies every
    closed open period.
 5. Stops at `TARGET_PERIODS` closed periods or `STOP_AFTER_FAILURES` failures,
-   waits 3 minutes for the last periods to close, writes the report and deletes
-   everything it created.
+   waits 3 minutes for the last periods to close (and up to 2.5 minutes more
+   while one is still open), writes the report and deletes everything it
+   created.
 
 If the API refuses to create the internal integration, the run prints the
 exact steps for the UI and waits for you to paste the integration's slug.
@@ -120,7 +121,7 @@ A failure is a DROP or a MISLABEL. Every closed open period gets one class:
 | OK | One `critical` sent before the period ended, plus one `resolved`. |
 | DROP | No `critical`. Exactly one `resolved`. The automation fired once, not twice. |
 | MISLABEL | No `critical`. Two `resolved`. The first was sent within about 70 s of the start, and one of them carries a value above the threshold in `description_text`. |
-| LATE_CRITICAL | The `critical` was sent after the period ended. |
+| LATE_CRITICAL | The `critical` was sent after the period ended. Not a failure: the receiver still gets `critical`, then `resolved`. It shows how close the race was. |
 | OTHER | Anything else. The report says why, for example a webhook that Sentry sent and the receiver never got. |
 
 The report also has:

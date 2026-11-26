@@ -16,7 +16,10 @@ from datetime import datetime, timezone
 from .config import PERIOD_ID_OFFSET
 
 MISLABEL_WINDOW_S = 70  # a mislabelled opening is sent within this many seconds of the start
-LATE_TOLERANCE_S = 2  # clock and network slack when comparing a send time with dateEnded
+# A critical counts as late when it was sent after dateEnded. Sentry's send log
+# shares a clock with dateEnded, so no slack is given there. When only the local
+# receive time is known, allow this much for the network and the local clock.
+RECEIVE_SLACK_S = 2
 BREACH_ABOVE = 1  # the monitor opens when count() > 1
 FAILURES = ("DROP", "MISLABEL")
 CLASSES = ("OK", "DROP", "MISLABEL", "LATE_CRITICAL", "OTHER")
@@ -156,8 +159,8 @@ def classify(period, hooks, fires=None, orphans=()):
         return "OTHER", f"unexpected webhook action(s) {', '.join(odd)}; {seen}"
 
     if len(crit) == 1:
-        late = crit[0]["t"] > end + LATE_TOLERANCE_S
-        if late:
+        slack = 0 if crit[0].get("sent_at") is not None else RECEIVE_SLACK_S
+        if crit[0]["t"] > end + slack:
             return "LATE_CRITICAL", (
                 f"critical sent {crit[0]['t'] - end:.1f} s after the period ended; {seen}"
             )

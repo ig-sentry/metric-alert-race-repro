@@ -24,6 +24,7 @@ CYCLE_S = 150  # seconds between two bursts of one monitor
 COLLECT_EVERY_S = 60  # evidence collection interval
 SEND_LOG_EVERY_S = 20  # Sentry keeps only the latest 100 sends: poll often
 FINAL_WAIT_S = 180  # after the last burst, wait for the last periods to close
+FINAL_EXTRA_S = 150  # ... and this much longer while some period is still open or just closed
 SETTLE_S = 45  # a closed period is classified once it has been closed this long
 PERIOD_ID_OFFSET = 10_000_000_000  # webhook metric_alert.id = offset + open period id
 

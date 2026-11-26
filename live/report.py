@@ -33,9 +33,11 @@ def timeline(row, sends):
     start, end = row["start"], row["end"]
     events = [(0.0, "open period starts (dateStarted): the metric issue opens")]
     events.append((end - start, "open period ends (dateEnded): the issue auto-resolves"))
-    bursts = [s["sent_at"] for s in sends if s.get("monitor") == row["monitor"] and s["sent_at"] <= start]
-    if bursts:
-        events.append((max(bursts) - start, f"burst of {config.BURST} error events sent"))
+    # A burst opens its period one to two minutes later. Show every burst of this
+    # monitor from the last cycle and a bit, so the one that opened the period is in.
+    for sent in sends:
+        if sent.get("monitor") == row["monitor"] and start - config.CYCLE_S - 30 <= sent["sent_at"] <= start:
+            events.append((sent["sent_at"] - start, f"burst of {config.BURST} error events sent"))
     fire = row.get("fires")
     if fire and fire.get("last") is not None:
         count = fire["count"]

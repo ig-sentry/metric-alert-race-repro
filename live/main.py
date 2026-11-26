@@ -130,6 +130,16 @@ def run_load(api, settings, state, client_key, public_url):
             while time.time() < deadline:
                 time.sleep(min(config.SEND_LOG_EVERY_S, max(0.0, deadline - time.time())))
                 evidence.poll_send_log()
+            # A burst opens its period up to two minutes later, so a few periods can
+            # still be open, or too fresh to classify. Give those a little longer.
+            deadline = time.time() + config.FINAL_EXTRA_S
+            while time.time() < deadline:
+                summary = evidence.collect()
+                pending = summary["open"] + summary["settling"]
+                if not pending:
+                    break
+                say(f"  {pending} period(s) still open or just closed; waiting a little longer")
+                time.sleep(config.SEND_LOG_EVERY_S)
         except KeyboardInterrupt:
             say("  interrupted: skipping the rest of the wait")
     summary = evidence.collect(refresh_failures=True)
