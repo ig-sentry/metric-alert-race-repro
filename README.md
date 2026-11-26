@@ -142,6 +142,40 @@ webhooks carry `status` 2 (closed); "critical" ones carry 20.
 `out/report.json` holds the same data. Everything under `out/` holds real ids
 and stays on your machine: the folder is gitignored.
 
+## Example output
+
+From a real run with the defaults (times are seconds from the start of the
+open period; ids left out):
+
+```
+BUG REPRODUCED: 2 failures in 58 open periods
+  OK 56  DROP 2  MISLABEL 0  LATE_CRITICAL 0  OTHER 0
+```
+
+| | n | min | p50 | p95 | max |
+|---|---:|---:|---:|---:|---:|
+| critical sent after the period starts (OK periods) | 56 | 12.5 | 27.9 | 46.7 | 51.7 |
+| resolved sent after the period ends (OK periods) | 56 | 2.1 | 4.3 | 6.2 | 7.9 |
+| open-period length (all closed periods) | 58 | 23.2 | 57.4 | 70.1 | 109.2 |
+
+One of the two failures, a DROP on an open period that lasted 25.1 s:
+
+| t (s) | what happened |
+|---:|---|
+| -148.7 | burst of 4 error events sent |
+| +0.0 | open period starts (dateStarted): the metric issue opens |
+| +25.1 | open period ends (dateEnded): the issue auto-resolves |
+| +26.2 | automation fired (1 fire for this period; this is the time of the last one) |
+| +29.0 | webhook `resolved` sent: status 2 (closed), description_text 'count() of errors was 0.0 in the last minute' |
+
+No `critical` was sent for that period: not in the receiver's log and not in
+Sentry's own send log. Both failures were among the three shortest periods of
+the run. The run stopped after 7 minutes because it had its two failures.
+
+The rate varies. The run before this one ended with
+`NOT SEEN in 232 open periods`; in two of its periods the `critical` went out
+0.6 s and 1.5 s after the period had ended.
+
 ## Token scopes
 
 Create a personal token (User settings > Personal Tokens) with these scopes:
