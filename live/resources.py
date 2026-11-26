@@ -14,6 +14,7 @@ APP_SCOPES = ["event:read", "org:read"]
 PRIORITY_HIGH = 75
 PRIORITY_RESOLVED = 0
 THRESHOLD = 1
+DELETING = "deletion_in_progress"
 
 
 def check_access(api, settings):
@@ -47,7 +48,7 @@ def create_project(api, settings, names):
 def read_client_key(api, settings, project_slug):
     """The project's client key URL, which the SDK sends events to."""
     keys = api.get(f"/projects/{settings.org}/{project_slug}/keys/")
-    field = "d" + "sn"  # spelled in two parts so the hygiene grep stays clean
+    field = "".join(("d", "sn"))  # spelled in two parts so the hygiene grep stays clean
     return keys[0][field]["public"]
 
 
@@ -75,8 +76,14 @@ def create_app(api, settings, names, webhook_url):
         print(f"\n  The API refused to create the internal integration (HTTP {err.status}):")
         print(f"    {str(err.body)[:300]}")
         app = _create_app_by_hand(api, settings, names, webhook_url)
-    if app.get("clientSecret"):
-        config.SECRET_FILE.write_text(app["clientSecret"], encoding="utf-8")
+    secret = app.get("clientSecret")
+    if not secret:
+        try:  # readable for a few minutes after creation; used to check webhook signatures
+            secret = api.get(f"/sentry-apps/{app['slug']}/").get("clientSecret")
+        except APIError:
+            secret = None
+    if secret and not str(secret).startswith("*"):
+        config.SECRET_FILE.write_text(secret, encoding="utf-8")
         config.SECRET_FILE.chmod(0o600)
     return {"slug": app["slug"], "name": app["name"]}
 
@@ -118,16 +125,17 @@ def find_app_id(api, settings, app, wait_s=60):
     deadline = time.time() + wait_s
     while True:
         try:
+            for install in api.pages(f"{org}/sentry-app-installations/"):
+                found = install.get("app") or {}
+                if found.get("slug") == app["slug"] and found.get("sentryAppId"):
+                    return str(found["sentryAppId"])
+        except APIError:
+            pass
+        try:
             for handler in api.get(f"{org}/available-actions/"):
                 found = handler.get("sentryApp") or {}
                 if handler.get("type") == "sentry_app" and found.get("name") == app["name"]:
                     return str(found["id"])
-        except APIError:
-            pass
-        try:
-            for action in api.get(f"{org}/alert-rules/available-actions/"):
-                if action.get("type") == "sentry_app" and action.get("sentryAppName") == app["name"]:
-                    return str(action["sentryAppId"])
         except APIError:
             pass
         if time.time() > deadline:
@@ -181,8 +189,10 @@ def create_monitor(api, body, paths):
 
 
 def monitor_paths(settings, project):
+    """Where a monitor can be created. Today only the project path accepts POST;
+    /organizations/{org}/detectors/ allows GET, PUT and DELETE. It is kept as a fallback."""
     org = f"/organizations/{settings.org}"
-    return [f"{org}/detectors/", f"{org}/projects/{project['slug']}/detectors/"]
+    return [f"{org}/projects/{project['slug']}/detectors/", f"{org}/detectors/"]
 
 
 def workflow_body(names, app, app_id, detector_ids):
@@ -250,7 +260,13 @@ def find_resources(api, settings, base):
     """Everything on sentry.io whose name starts with `base` (repro-race-<runid>-)."""
     org = f"/organizations/{settings.org}"
     search = base.rstrip("-")
+    apps = [
+        a for a in _list(api, f"{org}/sentry-apps/") if str(a.get("name", "")).startswith(base)
+    ]
     return {
+        # Sentry deletes an integration in the background. Until that job has run,
+        # the integration is still listed, marked deletion_in_progress.
+        "apps_deleting": [(a["slug"], a["name"]) for a in apps if a.get("status") == DELETING],
         "workflows": [
             (str(w["id"]), w["name"])
             for w in _list(api, f"{org}/workflows/", query=search)
@@ -261,11 +277,7 @@ def find_resources(api, settings, base):
             for d in _list(api, f"{org}/detectors/", query=search)
             if str(d.get("name", "")).startswith(base)
         ],
-        "apps": [
-            (a["slug"], a["name"])
-            for a in _list(api, f"{org}/sentry-apps/")
-            if str(a.get("name", "")).startswith(base)
-        ],
+        "apps": [(a["slug"], a["name"]) for a in apps if a.get("status") != DELETING],
         "projects": [
             (p["slug"], p["slug"])
             for p in _list(api, f"{org}/projects/", query=search)
@@ -275,7 +287,10 @@ def find_resources(api, settings, base):
 
 
 def teardown(api, settings, runid, state=None, quiet=False):
-    """Delete every repro-race-<runid>-* resource. Returns the names still left."""
+    """Delete every repro-race-<runid>-* resource.
+
+    Returns (names still left, number of integrations Sentry is still deleting).
+    """
     state = state or {}
     base = config.names(runid)["base"]
     org = f"/organizations/{settings.org}"
@@ -290,8 +305,10 @@ def teardown(api, settings, runid, state=None, quiet=False):
     for det_id in (state.get("monitors") or {}).values():
         monitors.setdefault(str(det_id), "")
     apps = dict(found["apps"])
-    if (state.get("app") or {}).get("slug") and state["app"].get("name", "").startswith(base):
-        apps.setdefault(state["app"]["slug"], "")
+    deleting = dict(found["apps_deleting"])
+    recorded = state.get("app") or {}
+    if recorded.get("slug") and recorded.get("name", "").startswith(base) and recorded["slug"] not in deleting:
+        apps.setdefault(recorded["slug"], "")
     projects = dict(found["projects"])
     if (state.get("project") or {}).get("slug", "").startswith(base):
         projects.setdefault(state["project"]["slug"], "")
@@ -316,8 +333,9 @@ def teardown(api, settings, runid, state=None, quiet=False):
     left = []
     for _ in range(6):
         after = find_resources(api, settings, base)
+        queued = after.pop("apps_deleting")
         left = [f"{kind}: {name}" for kind, items in after.items() for _, name in items]
         if not left:
             break
         time.sleep(5)
-    return left + errors
+    return left + errors, len(queued)

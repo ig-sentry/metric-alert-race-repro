@@ -135,7 +135,8 @@ The report also has:
 
 A webhook is matched to its open period by its id: `data.metric_alert.id` is
 `10000000000 + open period id`. Send times come from Sentry's send log when the
-webhook is found there, and from the receiver's clock otherwise.
+webhook is found there, and from the receiver's clock otherwise. "resolved"
+webhooks carry `status` 2 (closed); "critical" ones carry 20.
 
 `out/report.json` holds the same data. Everything under `out/` holds real ids
 and stays on your machine: the folder is gitignored.
@@ -157,6 +158,12 @@ Create a personal token (User settings > Personal Tokens) with these scopes:
 | `event:read` | read the metric issues behind the monitors |
 
 The run prints a warning at the start if the token lacks one of them.
+
+The table follows the scope that each endpoint asks for in Sentry's permission
+checks. No endpoint the run calls asks for `event:read` today; it is listed
+because the run reads issue ids out of monitor and fire-history responses.
+The set was not narrowed down by trial: the test runs used a token that had
+all nine scopes and more.
 
 ## Settings
 
@@ -181,8 +188,32 @@ monitors, the integration and the project. It then lists what is left and
 says so if anything is. If a run is killed before that, `./run.sh teardown`
 cleans up; it also stops the tunnel and the receiver.
 
+Sentry deletes an integration in the background. For a few minutes after
+teardown the integration is still listed, with the status
+`deletion_in_progress`. Teardown reports that and does not count it as left.
+
 On your machine it leaves `out/` (logs and reports), `live/.venv/` and
 `.tools/cloudflared`. All three are gitignored.
+
+## API notes
+
+Found while building this, against sentry.io:
+
+- Monitors are created with `POST /organizations/{org}/projects/{project}/detectors/`.
+  `/organizations/{org}/detectors/` allows GET, PUT and DELETE only.
+- The internal integration can be created with `POST /sentry-apps/`. Its
+  numeric id, which the automation's action needs, is `app.sentryAppId` in
+  `GET /organizations/{org}/sentry-app-installations/`.
+- The automation's action must be of type `sentry_app`. The `webhook` type
+  sends `event_alert`, not `metric_alert`.
+- `GET /organizations/{org}/open-periods/?groupId=<id>` returns dateStarted and
+  dateEnded as `start` and `end`.
+- Sentry's send log is `GET /sentry-apps/{slug}/webhook-requests/`. It keeps
+  the latest 100 sends and has no request bodies. A send is tied to a received
+  webhook by `requestId`, which equals the webhook's `Request-ID` header.
+- Fires are read from `GET /organizations/{org}/workflows/{id}/group-history/`
+  with a `start` and `end` around each open period. It returns a count per issue.
+- A burst opens its monitor's issue about 100 seconds later.
 
 ## Files
 

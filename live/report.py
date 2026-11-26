@@ -49,7 +49,7 @@ def timeline(row, sends):
     elif fire:
         events.append((end - start, f"automation fires for this period: {fire['count']}"))
     for hook in row["hooks"]:
-        note = f"webhook `{hook['action']}` sent: status {hook['status']!r}, description_text {hook['text']!r}"
+        note = f"webhook `{hook['action']}` sent: status {hook['status']}, description_text {hook['text']!r}"
         if hook.get("received_at") is None:
             note += " (in Sentry's send log, never received)"
         elif hook.get("sent_at") is None:

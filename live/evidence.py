@@ -38,7 +38,6 @@ class Evidence:
     def __init__(self, api, settings, state):
         self.api = api
         self.org = f"/organizations/{settings.org}"
-        self.org_slug = settings.org
         self.state = state
         self.started = state["started_at"]
         self.groups = {}  # monitor number -> group id
@@ -66,7 +65,7 @@ class Evidence:
         entries = None
         for path in paths:
             try:
-                entries = self.api.get(path, organizationSlug=self.org_slug)
+                entries = self.api.get(path)
                 self.send_log_path = path
                 break
             except APIError as err:

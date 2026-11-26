@@ -156,7 +156,7 @@ def stop_background(state):
 def do_teardown(api, settings, state, runid, own=True):
     """Delete the run's resources. `own` is False when the run is not the one in out/state.json."""
     say(f"\n[5/5] Teardown of {config.PREFIX}-{runid}-*")
-    left = resources.teardown(api, settings, runid, state if own else None)
+    left, queued = resources.teardown(api, settings, runid, state if own else None)
     if own:
         stop_background(state)
         say("  tunnel and receiver stopped")
@@ -166,6 +166,11 @@ def do_teardown(api, settings, state, runid, own=True):
         say("  STILL LEFT on sentry.io (delete by hand, or rerun ./run.sh teardown):")
         for item in left:
             say(f"    {item}")
+    elif queued:
+        say(
+            f"  nothing named {config.PREFIX}-{runid}-* is left on sentry.io, except {queued} "
+            "integration(s) marked deletion_in_progress: Sentry removes those in the background"
+        )
     else:
         say(f"  nothing named {config.PREFIX}-{runid}-* is left on sentry.io")
     return not left
@@ -214,6 +219,8 @@ def cmd_live(args):
         say(f"\nSentry API error: {err}")
         if err.status in (401, 403):
             say("The token may lack a scope. The README lists the scopes it needs.")
+    except SystemExit as stop:
+        say(f"\nStopped: {stop}")
     except KeyboardInterrupt:
         say("\nInterrupted during setup.")
     finally:
@@ -246,6 +253,7 @@ def cmd_teardown(args):
     runid = args.runid or state.get("runid")
     if not runid:
         found = resources.find_resources(api, settings, config.PREFIX + "-")
+        found.pop("apps_deleting")
         names = sorted(name for items in found.values() for _, name in items)
         if not names:
             stop_background(state)

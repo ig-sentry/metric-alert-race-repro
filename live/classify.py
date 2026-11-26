@@ -35,9 +35,17 @@ def to_epoch(text):
 
 
 def breach_value(text):
-    """The metric value quoted in description_text, e.g. '4.0 events in the last minute'."""
-    match = re.search(r"-?\d+(?:\.\d+)?", text or "")
-    return float(match.group(0)) if match else None
+    """The metric value quoted in description_text.
+
+    The text reads like 'count() of errors was 4.0 in the last minute'.
+    """
+    text = text or ""
+    match = re.search(r"\bwas (-?\d+(?:\.\d+)?)", text) or re.search(r"(-?\d+(?:\.\d+)?)", text)
+    return float(match.group(1)) if match else None
+
+
+# data.metric_alert.status in the webhook is a number.
+STATUS_NAMES = {1: "open", 2: "closed", 10: "warning", 20: "critical"}
 
 
 def _hook_from_body(body):
@@ -49,10 +57,12 @@ def _hook_from_body(body):
     if not isinstance(alert, dict) or alert.get("id") is None:
         return None
     text = data.get("description_text")
+    status = alert.get("status")
     return {
         "period": str(int(alert["id"]) - PERIOD_ID_OFFSET),
+        "rule": str((alert.get("alert_rule") or {}).get("id") or "") or None,
         "action": body.get("action"),
-        "status": alert.get("status"),
+        "status": f"{status} ({STATUS_NAMES[status]})" if status in STATUS_NAMES else status,
         "text": text,
         "value": breach_value(text),
     }
@@ -109,6 +119,7 @@ def merge_send_log(hooks, entries):
         extra = _hook_from_body(body)
         orphan = {
             "action": event_type.split(".", 1)[1],
+            "subject": str(entry.get("subjectId") or "") or None,  # the monitor's alert rule id
             "sent_at": sent_at,
             "request_id": entry.get("requestId"),
             "response_code": entry.get("responseCode"),
@@ -222,6 +233,14 @@ def summarize(periods, hooks, fires, orphans, now, settle_s):
     for hook in hooks:
         by_period.setdefault(hook["period"], []).append(hook)
 
+    # monitor -> alert rule id, as seen in that monitor's webhooks. An undelivered
+    # send in Sentry's log names only the rule, so this ties it to a monitor.
+    rule_of = {}
+    for period in periods:
+        for hook in by_period.get(period["id"], []):
+            if hook.get("rule"):
+                rule_of[period["monitor"]] = hook["rule"]
+
     rows, counts = [], {name: 0 for name in CLASSES}
     still_open = settling = 0
     for period in sorted(periods, key=lambda p: p["start"]):
@@ -234,7 +253,14 @@ def summarize(periods, hooks, fires, orphans, now, settle_s):
             continue
         fire = fires.get(period["id"])
         window = (period["start"] - 5, period["end"] + 30)
-        near = [o for o in orphans if o["sent_at"] and window[0] <= o["sent_at"] <= window[1]]
+        rule = rule_of.get(period["monitor"])
+        near = [
+            o
+            for o in orphans
+            if o["sent_at"]
+            and window[0] <= o["sent_at"] <= window[1]
+            and (rule is None or o.get("subject") is None or o["subject"] == rule)
+        ]
         kind, why = classify(period, mine, fire["count"] if fire else None, near)
         counts[kind] += 1
         rows.append({**period, "class": kind, "why": why, "hooks": mine, "fires": fire})
