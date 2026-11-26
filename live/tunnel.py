@@ -111,6 +111,24 @@ def ensure_cloudflared():
 def start_tunnel():
     """Run a cloudflared quick tunnel to the receiver. Returns (pid, https URL)."""
     binary = ensure_cloudflared()
+    waits = [30, 60, 120]  # Cloudflare limits how often quick tunnels can be requested
+    while True:
+        pid, url, problem = _try_tunnel(binary)
+        if url:
+            return pid, url
+        if problem != "rate limited" or not waits:
+            break
+        pause = waits.pop(0)
+        print(f"  Cloudflare is rate-limiting quick tunnels; trying again in {pause} s", flush=True)
+        time.sleep(pause)
+    hint = "set WEBHOOK_PUBLIC_URL to your own HTTPS URL, or try again later"
+    if problem == "rate limited":
+        sys.exit(f"Cloudflare keeps rate-limiting quick tunnels (HTTP 429): {hint}.")
+    sys.exit(f"cloudflared {problem}; see out/cloudflared.log ({hint}).")
+
+
+def _try_tunnel(binary):
+    """One attempt. Returns (pid, url, None) or (None, None, what went wrong)."""
     log_path = config.OUT / "cloudflared.log"
     log_path.write_bytes(b"")
     log = log_path.open("ab")
@@ -128,6 +146,7 @@ def start_tunnel():
         start_new_session=True,
     )
     url = None
+    text = ""
     deadline = time.time() + 60
     while time.time() < deadline:
         text = log_path.read_text(encoding="utf-8", errors="replace")
@@ -137,14 +156,17 @@ def start_tunnel():
         # Wait for an edge connection before the first lookup of the new hostname.
         if url and "Registered tunnel connection" in text:
             _wait_for_dns(url.split("//", 1)[1])
-            return proc.pid, url
+            return proc.pid, url, None
         if proc.poll() is not None:
             break
         time.sleep(0.5)
-    stop_pid(proc.pid)
+    if proc.poll() is None:
+        stop_pid(proc.pid)
+    if "status 429" in text:
+        return None, None, "rate limited"
     if url:
-        sys.exit("cloudflared printed a URL but never connected; see out/cloudflared.log")
-    sys.exit("cloudflared did not print a tunnel URL; see out/cloudflared.log")
+        return None, None, "printed a URL but never connected"
+    return None, None, "did not print a tunnel URL"
 
 
 def _wait_for_dns(host, wait_s=60):
